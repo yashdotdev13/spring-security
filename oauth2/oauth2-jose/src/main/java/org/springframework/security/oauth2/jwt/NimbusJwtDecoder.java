@@ -318,6 +318,13 @@ public final class NimbusJwtDecoder implements JwtDecoder {
 			};
 		}
 
+		private boolean lazyInitialization = false;
+
+		public JwkSetUriJwtDecoderBuilder lazyInitialization(boolean lazyInitialization) {
+			this.lazyInitialization = lazyInitialization;
+			return this;
+		}
+
 		/**
 		 * Whether to use Nimbus's {@code typ} header verification. This is {@code false}
 		 * by default.
@@ -454,12 +461,46 @@ public final class NimbusJwtDecoder implements JwtDecoder {
 		}
 
 		JWKSource<SecurityContext> jwkSource() {
-			String jwkSetUri = this.jwkSetUri.apply(this.restOperations);
-			return JWKSourceBuilder.create(new SpringJWKSource<>(this.restOperations, this.cache, jwkSetUri))
-				.refreshAheadCache(false)
-				.rateLimited(false)
-				.cache(this.cache instanceof NoOpCache)
-				.build();
+
+			if (!this.lazyInitialization) {
+				String jwkSetUri = JwkSetUriJwtDecoderBuilder.this.jwkSetUri
+					.apply(JwkSetUriJwtDecoderBuilder.this.restOperations);
+				return JWKSourceBuilder.create(new SpringJWKSource<>(this.restOperations, this.cache, jwkSetUri))
+					.refreshAheadCache(false)
+					.rateLimited(false)
+					.cache(this.cache instanceof NoOpCache)
+					.build();
+			}
+
+			// Lazy version
+			return new JWKSource<SecurityContext>() {
+
+				private volatile JWKSource<SecurityContext> delegate;
+
+				@Override
+				public java.util.List<com.nimbusds.jose.jwk.JWK> get(com.nimbusds.jose.jwk.JWKSelector selector,
+						SecurityContext context) throws com.nimbusds.jose.KeySourceException {
+
+					if (this.delegate == null) {
+						synchronized (this) {
+							if (this.delegate == null) {
+
+								String jwkSetUri = JwkSetUriJwtDecoderBuilder.this.jwkSetUri
+									.apply(JwkSetUriJwtDecoderBuilder.this.restOperations);
+
+								this.delegate = JWKSourceBuilder
+									.create(new SpringJWKSource<>(JwkSetUriJwtDecoderBuilder.this.restOperations,
+											JwkSetUriJwtDecoderBuilder.this.cache, jwkSetUri))
+									.refreshAheadCache(false)
+									.rateLimited(false)
+									.cache(JwkSetUriJwtDecoderBuilder.this.cache instanceof NoOpCache)
+									.build();
+							}
+						}
+					}
+					return this.delegate.get(selector, context);
+				}
+			};
 		}
 
 		JWTProcessor<SecurityContext> processor() {
